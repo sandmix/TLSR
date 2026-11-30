@@ -96,6 +96,9 @@ async function list(){const r=await request(0,1,0,{});if(!Array.isArray(r.images
 async function attach(){
   if(!device)throw Error('No previously selected device');
   const s=++session;writeChain=Promise.resolve();
+  /* Per-attempt counters: an immediate drop must not inherit the previous
+   * session's totals, and the first frames of every attempt are logged. */
+  diagSmpTx=0;diagSmpRx=0;diagSmpRxFrames=0;diagNotifyCount=0;diagWriteCount=0;diagWriteBytes=0;
   trace(`CONNECT start name=${device.name||'?'} id=${device.id}`);
   const g=await traced('gatt.connect',()=>device.gatt.connect());
   trace(`GATT connected=${g.connected}`);
@@ -114,9 +117,30 @@ async function attach(){
   trace(`CONNECTED name=${device.name||device.id}`);
   update();await list()
 }
+/* Some devices drop the link 1-2 ms after connect, before service discovery
+ * (the central's first parameter update). Retry the whole attach up to three
+ * times, but only when the link itself went down. */
+async function attachWithRetry(){
+  const max=3;
+  for(let attempt=1;attempt<=max;attempt++){
+    try{
+      await attach();
+      if(attempt>1)trace(`AUTO RETRY ${attempt-1} OK`);
+      return;
+    }catch(e){
+      const linkDown=!!device&&!device.gatt?.connected;
+      trace(`CONNECT try ${attempt}/${max} failed: ${errText(e)}${linkDown?' (link down)':''}`);
+      if(!linkDown||attempt>=max||stop)throw e;
+      const wait=2000*attempt;
+      trace(`AUTO RETRY ${attempt}/${max-1} in ${wait}ms`);
+      await new Promise(r=>setTimeout(r,wait));
+      if(stop)throw e;
+    }
+  }
+}
 async function run(fn){if(busy)return;busy=true;update();try{await fn()}catch(e){failure(e)}finally{busy=false;uploading=false;update()}}
-$('connect').onclick=()=>run(async()=>{if(!navigator.bluetooth)throw Error('Web Bluetooth unavailable');trace('DEVICE chooser open');const d=await navigator.bluetooth.requestDevice($('all').checked?{acceptAllDevices:true,optionalServices:[SERVICE]}:{filters:[{services:[SERVICE]}],optionalServices:[SERVICE]});trace(`DEVICE selected name=${d.name||'?'} id=${d.id}`);if(device)device.removeEventListener('gattserverdisconnected',dropped);device=d;device.addEventListener('gattserverdisconnected',dropped);try{await attach()}catch(e){trace(`ATTACH FAIL ${errText(e)}`);if(device.gatt.connected){trace('GATT disconnect after attach failure');device.gatt.disconnect()}throw e}});
-$('reconnect').onclick=()=>run(async()=>{try{await attach()}catch(e){if(device?.gatt.connected)device.gatt.disconnect();throw e}});$('disconnect').onclick=()=>{stop=true;device?.gatt?.disconnect()};$('refresh').onclick=()=>run(list);
+$('connect').onclick=()=>run(async()=>{stop=false;if(!navigator.bluetooth)throw Error('Web Bluetooth unavailable');trace('DEVICE chooser open');const d=await navigator.bluetooth.requestDevice($('all').checked?{acceptAllDevices:true,optionalServices:[SERVICE]}:{filters:[{services:[SERVICE]}],optionalServices:[SERVICE]});trace(`DEVICE selected name=${d.name||'?'} id=${d.id}`);if(device)device.removeEventListener('gattserverdisconnected',dropped);device=d;device.addEventListener('gattserverdisconnected',dropped);try{await attachWithRetry()}catch(e){trace(`ATTACH FAIL ${errText(e)}`);if(device.gatt.connected){trace('GATT disconnect after attach failure');device.gatt.disconnect()}throw e}});
+$('reconnect').onclick=()=>run(async()=>{stop=false;try{await attachWithRetry()}catch(e){if(device?.gatt.connected)device.gatt.disconnect();throw e}});$('disconnect').onclick=()=>{stop=true;device?.gatt?.disconnect()};$('refresh').onclick=()=>run(list);
 async function choose(file){if(!file||busy)return;const t=++fileToken;firmware=null;meta=null;verifiedHash=null;$('compatible').checked=false;$('fileinfo').textContent='Checking '+file.name+'…';$('progress').value=0;$('pct').textContent='0%';$('transfer').textContent='Ready';$('speed').textContent='—';update();try{if(file.size>64*1024*1024)throw Error('File exceeds 64 MiB safety limit');const b=new Uint8Array(await file.arrayBuffer()),info=await imageInfo(b);if(t!==fileToken)return;firmware=b;meta=info;$('fileinfo').textContent=`${file.name} · ${(b.length/1024).toFixed(1)} KiB · Version ${info.version}`;log('File SHA-256: '+hex(info.sha));log('MCUboot image hash: '+hex(info.hash));notice('Image structure checked. Board compatibility and signing key must be verified separately.')}catch(e){if(t!==fileToken)return;$('fileinfo').textContent=e.message;failure(e)}finally{update()}}
 $('file').onchange=e=>choose(e.target.files[0]);$('drop').ondragover=e=>{e.preventDefault();if(!busy)$('drop').classList.add('drag')};$('drop').ondragleave=()=>$('drop').classList.remove('drag');$('drop').ondrop=e=>{e.preventDefault();$('drop').classList.remove('drag');if(!busy)choose(e.dataTransfer.files[0])};$('compatible').onchange=update;
 $('upload').onclick=()=>run(async()=>{if(!firmware||!meta||!$('compatible').checked)throw Error('Select and verify a firmware image first');await list();if(images.some(x=>x.pending))throw Error('An image is already pending. Resolve its boot state before uploading.');if(images.some(x=>(x.image??0)===0&&x.slot===1&&x.active))throw Error('Secondary slot is active; this updater only supports standard inactive secondary slots.');const active=images.find(x=>(x.image??0)===0&&x.active);if(!active||!active.confirmed)throw Error('No confirmed active image reported. Confirm a known-good running image before updating.');if(!window.confirm('Upload firmware to '+(device.name||'this device')+'? This can overwrite the inactive update slot.'))return;stop=false;uploading=true;update();const start=performance.now();notice('Uploading… keep the device powered and nearby.');log('Starting upload ('+firmware.length+' bytes, window '+Number($('window').value)+')');await uploadLoop({data:firmware,sha:meta.sha,upgrade:$('upgrade').checked,chunk:Number($('chunk').value),pipeline:Number($('window').value),max:$('mode').value==='single'?Number($('mtu').value):1024,send:b=>request(2,1,1,b,b.off===0?120000:20000),stopped:()=>stop,onProgress:(off,r)=>{const p=off/firmware.length*100;$('progress').value=p;$('pct').textContent=p.toFixed(1)+'%';$('transfer').textContent=`${off.toLocaleString()} / ${firmware.length.toLocaleString()} bytes acknowledged`;$('speed').textContent=(off/1024/Math.max(.1,(performance.now()-start)/1000)).toFixed(1)+' KiB/s avg';if(r.match===true)log('Device verified full file SHA-256')}});log('All bytes acknowledged');await list();if(!candidate())throw Error('Upload acknowledged, but matching inactive MCUboot image was not found. Do not reset or confirm blindly.');verifiedHash=hex(meta.hash);notice('Uploaded. Do NOT press Confirm running image. Click Mark uploaded image for test, then Reset device; confirm only after the new version boots.');log('Secondary image hash matches file')});
