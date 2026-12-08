@@ -41,7 +41,7 @@
 </style>
 <header>
   <h1>PetWatch Control</h1>
-  <p>On the watch, open Settings → Bluetooth → BLE Advertising. Keep that screen open while using these controls.</p>
+  <p>On the watch, open Settings → Bluetooth → BLE Show. Keep that screen open while using these controls.</p>
   <div class="row">
     <button id="connect">Connect watch</button>
     <button id="disconnect" disabled>Disconnect</button>
@@ -96,6 +96,7 @@
         <label>Choose a file <input id="file" type="file" required></label>
         <label>Name on watch <input id="file-name" maxlength="13" pattern="[A-Za-z0-9_.-]{1,13}" required></label>
         <small id="file-limit"></small>
+        <div><button type="button" id="refresh-files">Load watch files</button></div>
         <div><button>Upload</button></div>
         <progress id="progress" value="0" max="1" hidden aria-label="File transfer progress"></progress>
         <ul id="files"></ul>
@@ -297,8 +298,9 @@
       $("file-limit").textContent = slotCount + " slots, up to " + maxFile.toLocaleString() +
         " bytes each. Use up to 13 letters, numbers, dots, dashes, or underscores in each name.";
       await loadAlarms();
-      await loadFiles();
-      status("Connected to " + selected.name + ".");
+      files = [];
+      $("files").replaceChildren();
+      status("Connected to " + selected.name + ". Select Load watch files to browse storage.");
     } catch (error) {
       characteristic = undefined;
       selected.gatt.disconnect();
@@ -307,6 +309,10 @@
     }
   });
   $("disconnect").onclick = () => device?.gatt.disconnect();
+  $("refresh-files").onclick = () => run(async () => {
+    await loadFiles();
+    status("Watch file list loaded.");
+  });
 
   function submit(id, action) {
     $(id).onsubmit = event => {
@@ -360,6 +366,7 @@
   submit("file-form", async () => {
     const file = $("file").files[0];
     const name = $("file-name").value;
+    if (files.length !== slotCount) await loadFiles();
     const slot = files.findIndex(item => item === null);
     if (!file || file.size > maxFile) throw new Error("Choose a file within the slot size limit.");
     if (files.some(item => item?.name === name)) throw new Error("That name is already in use.");
