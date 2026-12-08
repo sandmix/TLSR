@@ -360,7 +360,7 @@
   submit("file-form", async () => {
     const file = $("file").files[0];
     const name = $("file-name").value;
-    const slot = files.indexOf(null);
+    const slot = files.findIndex(item => item === null);
     if (!file || file.size > maxFile) throw new Error("Choose a file within the slot size limit.");
     if (files.some(item => item?.name === name)) throw new Error("That name is already in use.");
     if (slot < 0) throw new Error("All file slots are occupied.");
