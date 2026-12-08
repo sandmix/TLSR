@@ -1,1 +1,352 @@
-Test
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PetWatch Control</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0c1118; color: #edf1f6; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 960px; padding: 32px 20px; }
+  header { margin-bottom: 24px; }
+  h1 { margin: 0; font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -.06em; }
+  h2 { font-size: 1.1rem; margin: 0; }
+  p, small { color: #aab7c6; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+  section { border: 1px solid #304054; border-radius: 14px; padding: 18px; background: #151e29; }
+  form, .stack { display: grid; gap: 10px; margin-top: 14px; }
+  .row, .days { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  label { display: grid; gap: 4px; }
+  .days label, .check { display: flex; align-items: center; gap: 3px; }
+  button, input, textarea { font: inherit; }
+  button { color: #a3f5ba; background: #21372d; border: 1px solid #426957;
+           border-radius: 8px; padding: 7px 11px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, textarea { max-width: 100%; color: inherit; border: 1px solid #415368;
+                    border-radius: 8px; background: #101822; padding: 8px; }
+  textarea { resize: vertical; }
+  :focus-visible { outline: 2px solid #a3f5ba; outline-offset: 2px; }
+  #status { min-height: 1.5em; }
+  #status.error { color: #ffa5aa; }
+  progress { width: 100%; accent-color: #80e0a0; }
+  ul { margin: 0; padding-left: 20px; }
+  #files { list-style-type: none; padding: 0; }
+  #files li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+  #files li span { margin-right: auto; overflow-wrap: anywhere; }
+</style>
+<header>
+  <h1>PetWatch Control</h1>
+  <p>On the watch, open Settings → Bluetooth → BLE Advertising. Keep that screen open while using these controls.</p>
+  <div class="row">
+    <button id="connect">Connect watch</button>
+    <button id="disconnect" disabled>Disconnect</button>
+    <a href="ui-preview.html" style="color:#a3f5ba">UI preview</a>
+  </div>
+  <p id="status" role="status">Disconnected</p>
+</header>
+<fieldset id="controls" disabled>
+  <div class="grid">
+    <section>
+      <h2>Messages</h2>
+      <form id="message-form">
+        <label>New message
+          <textarea id="message" rows="3" maxlength="96" required></textarea>
+        </label>
+        <small>Up to 96 UTF-8 bytes. Open Messages on the watch to read it.</small>
+        <div><button>Send message</button></div>
+      </form>
+    </section>
+    <section>
+      <h2>Date and time</h2>
+      <form id="time-form">
+        <div class="row">
+          <label>Date <input id="date" type="date" min="2000-01-01" max="2099-12-31" required></label>
+          <label>Time <input id="time" type="time" step="1" required></label>
+        </div>
+        <div class="row">
+          <button>Set watch time</button>
+          <button type="button" id="sync-time">Use this device’s time</button>
+        </div>
+      </form>
+    </section>
+    <section>
+      <h2>Alarms</h2>
+      <form id="alarm-form">
+        <div class="row">
+          <label>Alarm time <input type="time" id="alarm-time" value="07:00" required></label>
+          <label class="check"><input type="checkbox" id="alarm-enabled" checked> Enabled</label>
+        </div>
+        <div class="days" id="days" role="group" aria-label="Repeat days"></div>
+        <ul id="alarms" aria-label="Alarms on the watch"></ul>
+        <div><button>Add alarm</button></div>
+      </form>
+    </section>
+    <section>
+      <h2>Watch files</h2>
+      <form id="file-form">
+        <label>Choose a file <input id="file" type="file" required></label>
+        <label>Name on watch <input id="file-name" maxlength="13" pattern="[A-Za-z0-9_.-]{1,13}" required></label>
+        <small id="file-limit"></small>
+        <div><button>Upload</button></div>
+        <progress id="progress" value="0" max="1" hidden aria-label="File transfer progress"></progress>
+        <ul id="files"></ul>
+      </form>
+    </section>
+  </div>
+</fieldset>
+<script>
+  "use strict";
+  const serviceId = "a2c01100-90b3-4a72-a6cf-814b74216088";
+  const controlId = "a2c01101-90b3-4a72-a6cf-814b74216088";
+  const op = { info: 1, message: 2, time: 3, addAlarm: 4, alarms: 5,
+               files: 16, begin: 17, chunk: 18, finish: 19, read: 20, delete: 21 };
+  const $ = id => document.getElementById(id);
+  const encode = new TextEncoder();
+  const decode = new TextDecoder();
+  const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  const pad = value => String(value).padStart(2, "0");
+  const u32 = value => [value & 255, value >>> 8 & 255, value >>> 16 & 255, value >>> 24];
+  const read32 = data => new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true);
+  let device, characteristic, sequence = 0, busy = false, slotCount = 0, maxFile = 0;
+  let files = [];
+
+  for (const day of days) {
+    const label = document.createElement("label");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    label.append(input, day);
+    $("days").append(label);
+  }
+
+  function status(message, error = false) {
+    $("status").textContent = message;
+    $("status").classList.toggle("error", error);
+  }
+
+  function updateControls() {
+    $("controls").disabled = busy || !characteristic;
+    $("connect").disabled = busy || Boolean(characteristic);
+    $("disconnect").disabled = !device?.gatt.connected;
+  }
+
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    updateControls();
+    try {
+      await action();
+    } catch (error) {
+      status(error.message || String(error), true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+
+  async function command(operation, data = []) {
+    const link = characteristic;
+    if (!link) throw new Error("Connect the watch first.");
+    if (data.length > 18) throw new Error("Bluetooth request is too large.");
+    const token = sequence = (sequence + 1) & 255;
+    await link.writeValueWithResponse(Uint8Array.of(token, operation, ...data));
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (characteristic !== link) throw new Error("Watch disconnected.");
+      const result = await link.readValue();
+      if (result.byteLength >= 2 && result.getUint8(0) === token) {
+        const code = result.getUint8(1);
+        if (code === 28) throw new Error("The watch has room for four alarms.");
+        if (code === 17) throw new Error("This file slot is already occupied.");
+        if (code) throw new Error("The watch rejected the operation (error " + code + ").");
+        return new Uint8Array(result.buffer, result.byteOffset + 2, result.byteLength - 2);
+      }
+      await delay(30);
+    }
+    throw new Error("The watch did not acknowledge the request.");
+  }
+
+  async function loadAlarms() {
+    const data = await command(op.alarms);
+    $("alarms").replaceChildren();
+    for (let index = 0; index < data[0]; index++) {
+      const [hour, minute, mask, enabled] = data.slice(1 + index * 4, 5 + index * 4);
+      const row = document.createElement("li");
+      const repeats = days.filter((day, bit) => mask & (1 << bit));
+      row.textContent = pad(hour) + ":" + pad(minute) + " · " + (enabled ? "On" : "Off") +
+        (repeats.length ? " · " + repeats.join(", ") : "");
+      $("alarms").append(row);
+    }
+  }
+
+  async function loadFiles() {
+    const list = [];
+    for (let slot = 0; slot < slotCount; slot++) {
+      const data = await command(op.files, [slot]);
+      list.push(data.length ? { slot, size: read32(data), name: decode.decode(data.slice(5, 5 + data[4])) } : null);
+    }
+    files = list;
+    $("files").replaceChildren();
+    for (const file of files.filter(Boolean)) {
+      const row = document.createElement("li");
+      const description = document.createElement("span");
+      description.textContent = file.name + " · " + file.size.toLocaleString() + " bytes";
+      row.append(description, fileButton("Download", () => download(file)),
+        fileButton("Delete", async () => {
+          if (!confirm("Delete " + file.name + " from the watch?")) return;
+          await command(op.delete, [file.slot]);
+          await loadFiles();
+          status("File deleted.");
+        }));
+      $("files").append(row);
+    }
+  }
+
+  function fileButton(label, action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.onclick = () => run(action);
+    return button;
+  }
+
+  function showProgress(value, max) {
+    const progress = $("progress");
+    progress.hidden = false;
+    progress.max = Math.max(1, max);
+    progress.value = max ? value : 1;
+  }
+
+  async function download(file) {
+    status("Downloading " + file.name + "…");
+    showProgress(0, file.size);
+    try {
+      const bytes = new Uint8Array(file.size);
+      for (let offset = 0; offset < bytes.length;) {
+        const chunk = await command(op.read, [file.slot, ...u32(offset)]);
+        if (!chunk.length || chunk.length > bytes.length - offset) {
+          throw new Error("Unexpected file data from the watch.");
+        }
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+        showProgress(offset, bytes.length);
+      }
+      const url = URL.createObjectURL(new Blob([bytes]));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.name;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status("Download complete.");
+    } finally {
+      $("progress").hidden = true;
+    }
+  }
+
+  $("connect").onclick = () => run(async () => {
+    if (!navigator.bluetooth) throw new Error("Open the page in a browser with Web Bluetooth, on localhost or HTTPS.");
+    status("Choose PetWatch in the Bluetooth picker.");
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: "PetWatch" }], optionalServices: [serviceId]
+    });
+    const selected = device;
+    selected.addEventListener("gattserverdisconnected", () => {
+      if (selected !== device) return;
+      characteristic = undefined;
+      updateControls();
+      status("Disconnected.");
+    });
+    try {
+      const server = await selected.gatt.connect();
+      const service = await server.getPrimaryService(serviceId);
+      characteristic = await service.getCharacteristic(controlId);
+      const info = await command(op.info);
+      if (info.length !== 6 || info[0] !== 1) throw new Error("Unsupported watch protocol.");
+      slotCount = info[1];
+      maxFile = read32(info.slice(2));
+      $("file-limit").textContent = slotCount + " slots, up to " + maxFile.toLocaleString() +
+        " bytes each. Use up to 13 letters, numbers, dots, dashes, or underscores in each name.";
+      await loadAlarms();
+      await loadFiles();
+      status("Connected to " + selected.name + ".");
+    } catch (error) {
+      characteristic = undefined;
+      selected.gatt.disconnect();
+      throw error;
+    }
+  });
+  $("disconnect").onclick = () => device?.gatt.disconnect();
+
+  function submit(id, action) {
+    $(id).onsubmit = event => {
+      event.preventDefault();
+      run(action);
+    };
+  }
+
+  submit("message-form", async () => {
+    const bytes = encode.encode($("message").value.trim());
+    if (!bytes.length || bytes.length > 96) throw new Error("Enter a message of 1–96 UTF-8 bytes.");
+    for (let offset = 0; offset < bytes.length; offset += 17) {
+      const flags = (offset === 0 ? 1 : 0) | (offset + 17 >= bytes.length ? 2 : 0);
+      await command(op.message, [flags, ...bytes.slice(offset, offset + 17)]);
+    }
+    $("message").value = "";
+    status("Message delivered. Open Messages on the watch to read it.");
+  });
+
+  function setLocalFields() {
+    const now = new Date();
+    $("date").value = [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join("-");
+    $("time").value = [now.getHours(), now.getMinutes(), now.getSeconds()].map(pad).join(":");
+  }
+  async function sendTime() {
+    const [year, month, day] = $("date").value.split("-").map(Number);
+    const [hour, minute, second = 0] = $("time").value.split(":").map(Number);
+    await command(op.time, [year & 255, year >>> 8, month, day, hour, minute, second]);
+    status("Watch date and time updated.");
+  }
+  setLocalFields();
+  $("sync-time").onclick = () => run(async () => {
+    setLocalFields();
+    await sendTime();
+  });
+  submit("time-form", sendTime);
+
+  submit("alarm-form", async () => {
+    const [hour, minute] = $("alarm-time").value.split(":").map(Number);
+    const mask = [...$("days").querySelectorAll("input")].reduce(
+      (value, input, index) => input.checked ? value | (1 << index) : value, 0);
+    await command(op.addAlarm, [hour, minute, mask, Number($("alarm-enabled").checked)]);
+    await loadAlarms();
+    status("Alarm added to the watch.");
+  });
+
+  $("file").onchange = () => {
+    const name = $("file").files[0]?.name || "";
+    $("file-name").value = name.replace(/[^A-Za-z0-9_.-]/g, "_").slice(0, 13);
+  };
+  submit("file-form", async () => {
+    const file = $("file").files[0];
+    const name = $("file-name").value;
+    const slot = files.indexOf(null);
+    if (!file || file.size > maxFile) throw new Error("Choose a file within the slot size limit.");
+    if (files.some(item => item?.name === name)) throw new Error("That name is already in use.");
+    if (slot < 0) throw new Error("All file slots are occupied.");
+    status("Uploading " + name + "…");
+    showProgress(0, file.size);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await command(op.begin, [slot, ...u32(bytes.length), ...encode.encode(name)]);
+      for (let offset = 0; offset < bytes.length; offset += 13) {
+        await command(op.chunk, [slot, ...u32(offset), ...bytes.subarray(offset, offset + 13)]);
+        showProgress(Math.min(offset + 13, bytes.length), bytes.length);
+      }
+      await command(op.finish, [slot]);
+      await loadFiles();
+      status("File saved to watch flash.");
+    } finally {
+      $("progress").hidden = true;
+    }
+  });
+</script>
+</html>
