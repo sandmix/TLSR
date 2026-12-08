@@ -28,6 +28,11 @@
   :focus-visible { outline: 2px solid #a3f5ba; outline-offset: 2px; }
   #status { min-height: 1.5em; }
   #status.error { color: #ffa5aa; }
+  details.log { margin: 12px 0 22px; color: #aab7c6; }
+  details.log summary { cursor: pointer; }
+  #log { max-height: 190px; overflow: auto; padding: 10px; border: 1px solid #304054;
+         border-radius: 8px; background: #101822; font: 12px/1.55 ui-monospace, monospace;
+         white-space: pre-wrap; overflow-wrap: anywhere; }
   progress { width: 100%; accent-color: #80e0a0; }
   ul { margin: 0; padding-left: 20px; }
   #files { list-style-type: none; padding: 0; }
@@ -43,6 +48,10 @@
     <a href="ui-preview.html" style="color:#a3f5ba">UI preview</a>
   </div>
   <p id="status" role="status">Disconnected</p>
+  <details class="log" open>
+    <summary>Connection and operation log</summary>
+    <pre id="log" role="log" aria-live="polite"></pre>
+  </details>
 </header>
 <fieldset id="controls" disabled>
   <div class="grid">
@@ -110,6 +119,11 @@
   const read32 = data => new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true);
   let device, characteristic, sequence = 0, busy = false, slotCount = 0, maxFile = 0;
   let files = [];
+  function log(message, error = false) {
+    const stamp = new Date().toLocaleTimeString();
+    $("log").textContent += "[" + stamp + "] " + (error ? "ERROR " : "") + message + "\n";
+    $("log").scrollTop = $("log").scrollHeight;
+  }
 
   for (const day of days) {
     const label = document.createElement("label");
@@ -137,6 +151,7 @@
     try {
       await action();
     } catch (error) {
+      log(error?.stack || error?.message || String(error), true);
       status(error.message || String(error), true);
     } finally {
       busy = false;
@@ -149,15 +164,31 @@
     if (!link) throw new Error("Connect the watch first.");
     if (data.length > 18) throw new Error("Bluetooth request is too large.");
     const token = sequence = (sequence + 1) & 255;
-    await link.writeValueWithResponse(Uint8Array.of(token, operation, ...data));
+    log("GATT write start · op " + operation + " · " + (data.length + 2) + " bytes");
+    try {
+      await link.writeValueWithResponse(Uint8Array.of(token, operation, ...data));
+    } catch (error) {
+      log("GATT write failed · " + error.name + ": " + error.message, true);
+      throw new Error("GATT write failed (" + error.name + "): " + error.message);
+    }
     for (let attempt = 0; attempt < 100; attempt++) {
       if (characteristic !== link) throw new Error("Watch disconnected.");
-      const result = await link.readValue();
+      let result;
+      try {
+        result = await link.readValue();
+      } catch (error) {
+        log("GATT read failed · " + error.name + ": " + error.message, true);
+        throw new Error("GATT response read failed (" + error.name + "): " + error.message);
+      }
       if (result.byteLength >= 2 && result.getUint8(0) === token) {
         const code = result.getUint8(1);
         if (code === 28) throw new Error("The watch has room for four alarms.");
         if (code === 17) throw new Error("This file slot is already occupied.");
-        if (code) throw new Error("The watch rejected the operation (error " + code + ").");
+        if (code) {
+          log("Watch returned protocol error " + code + " for op " + operation, true);
+          throw new Error("The watch rejected the operation (error " + code + ").");
+        }
+        log("GATT op " + operation + " acknowledged · " + (result.byteLength - 2) + " response bytes");
         return new Uint8Array(result.buffer, result.byteOffset + 2, result.byteLength - 2);
       }
       await delay(30);
@@ -271,6 +302,7 @@
     } catch (error) {
       characteristic = undefined;
       selected.gatt.disconnect();
+      log("Connection setup failed · " + error.name + ": " + error.message, true);
       throw error;
     }
   });
