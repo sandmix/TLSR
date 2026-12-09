@@ -40,7 +40,7 @@
   #files li span { margin-right: auto; overflow-wrap: anywhere; }
 </style>
 <header>
-  <h1>PetWatch Control</h1>
+  <h1>PetWatch Control <small style="font-size:1rem">0.1</small></h1>
   <p>On the watch, open Settings → Bluetooth → BLE Show. Keep that screen open while using these controls.</p>
   <div class="row">
     <button id="connect">Connect watch</button>
@@ -288,9 +288,20 @@
       status("Disconnected.");
     });
     try {
-      const server = await selected.gatt.connect();
-      const service = await server.getPrimaryService(serviceId);
-      characteristic = await service.getCharacteristic(controlId);
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+          log("Bluetooth connection attempt " + attempt);
+          const server = await selected.gatt.connect();
+          const service = await server.getPrimaryService(serviceId);
+          characteristic = await service.getCharacteristic(controlId);
+          break;
+        } catch (error) {
+          if (attempt === 2 || error.name !== "NetworkError") throw error;
+          log("Connection interrupted. Retrying · " + error.message);
+          if (selected.gatt.connected) selected.gatt.disconnect();
+          await delay(1500);
+        }
+      }
       const info = await command(op.info);
       if (info.length !== 6 || info[0] !== 1) throw new Error("Unsupported watch protocol.");
       slotCount = info[1];
