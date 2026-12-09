@@ -4,7 +4,497 @@
 <div id="browser" class="panel warn" hidden></div><div class="grid"><section class="panel"><h2>01 / Device</h2><p id="device">No device connected</p><div class="row"><button class="primary" id="connect">Connect Bluetooth</button><button id="reconnect" disabled>Reconnect</button><button id="disconnect" disabled>Disconnect</button></div><label class="check"><input type="checkbox" id="all"> Show all devices (if SMP is not advertised)</label><details><summary>Transport settings</summary><label>BLE write payload (bytes)<select id="mtu"><option value="20">20 — conservative, fragmented</option><option value="64">64</option><option value="128" selected>128</option><option value="182">182</option><option value="244">244</option><option value="495">495 — max for MTU 498</option><option value="509">509</option></select></label><label>Request mode<select id="mode"><option value="fragment" selected>Fragmented SMP (requires device reassembly)</option><option value="single">One BLE write per SMP request</option></select></label><label>Firmware data per SMP request<select id="chunk"><option>32</option><option>64</option><option>128</option><option selected>256</option><option>512</option></select></label><label>SMP protocol<select id="version"><option value="0">v1 (legacy, default)</option><option value="1">v2</option></select></label><label>Requests in flight (pipelining)<select id="window"><option value="1" selected>1 — safest, current behavior</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6 — maximum stable</option></select></label><p>PetWatch profile: 128-byte BLE writes, up to 256 firmware bytes per SMP request, fragmented across BLE writes, and one SMP request in flight.</p><p>If this device does not reassemble fragmented SMP frames, switch Request mode to one BLE write per SMP request and keep the payload within the negotiated BLE limit.</p></details></section>
 <section class="panel"><div class="split"><h2>02 / Image slots</h2><button id="refresh" disabled>Refresh</button></div><div id="slots" class="muted">Connect to read image state.</div><div class="row" style="margin-top:12px"><button id="test" disabled>Mark uploaded image for test</button><button id="reset" disabled>Reset device</button><button id="confirm" disabled>Confirm running image</button></div><p>Test before confirming. Rollback is available only if your MCUboot configuration supports it.</p></section>
 <section class="panel full"><h2>03 / Firmware upload</h2><div class="drop" id="drop"><strong>Choose or drop a MCUboot firmware binary</strong><br><input id="file" type="file" accept=".bin,.img,application/octet-stream"><div id="fileinfo" class="muted">Use the signed update image, not a raw flash dump.</div></div><label class="check"><input type="checkbox" id="upgrade"> Only allow newer firmware versions</label><label class="check"><input type="checkbox" id="compatible"> I verified that this image is built for this exact device, board and bootloader.</label><div class="split"><div class="row"><button class="primary" id="upload" disabled>Upload firmware</button><button id="cancel" disabled>Stop upload</button></div><span id="pct">0%</span></div><progress id="progress" max="100" value="0"></progress><div class="split muted"><span id="transfer">Ready</span><span id="speed">—</span></div><p id="notice" role="status" aria-live="polite">Upload does not automatically reboot or confirm the device.</p></section>
-<section class="panel full" id="watch-command-panel"><h2>Send commands and upload files</h2><p class="muted">Open BLE Show on the watch and use Connect at the top of this page.</p><iframe id="watch-tools" title="Watch commands and file upload" src="Watch.html?embedded=1" allow="bluetooth" style="width:100%;display:block;border:0;height:650px"></iframe></section><section class="panel full"><div class="split"><h2>Activity log</h2><div class="row"><button id="copy">Copy log</button><button id="clear">Clear</button></div></div><pre id="log" aria-live="off"></pre></section></div><p>Local-only. No firmware is sent to a server. Requires Chrome or Edge with Web Bluetooth on HTTPS or localhost. <a href="https://docs.zephyrproject.org/latest/services/device_mgmt/smp_transport.html" target="_blank" rel="noopener">Protocol reference</a>. V:1.06</p></main>
+<section class="panel full" id="watch-command-panel"><h2>Send commands and upload files</h2><p class="muted">Open BLE Show on the watch and use Connect at the top of this page.</p><iframe id="watch-tools" title="Watch commands and file upload" srcdoc="&lt;!doctype html&gt;
+&lt;html lang=&quot;en&quot; data-embedded&gt;
+&lt;meta charset=&quot;utf-8&quot;&gt;
+&lt;meta name=&quot;viewport&quot; content=&quot;width=device-width,initial-scale=1&quot;&gt;
+&lt;title&gt;PetWatch Control&lt;/title&gt;
+&lt;style&gt;
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0c1118; color: #edf1f6; }
+  :root.embedded { background: transparent; }
+  .embedded body { padding: 0; max-width: none; }
+  .embedded header h1, .embedded header &gt; p:first-of-type,
+  .embedded header a, .embedded #alarm-panel { display: none; }
+  .embedded #connect, .embedded #disconnect { display: none; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 960px; padding: 32px 20px; }
+  header { margin-bottom: 24px; }
+  h1 { margin: 0; font-size: clamp(2rem, 6vw, 3rem); letter-spacing: -.06em; }
+  h2 { font-size: 1.1rem; margin: 0; }
+  p, small { color: #aab7c6; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 16px; }
+  section { border: 1px solid #304054; border-radius: 14px; padding: 18px; background: #151e29; }
+  form, .stack { display: grid; gap: 10px; margin-top: 14px; }
+  .row, .days { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  label { display: grid; gap: 4px; }
+  .days label, .check { display: flex; align-items: center; gap: 3px; }
+  button, input, textarea { font: inherit; }
+  button { color: #a3f5ba; background: #21372d; border: 1px solid #426957;
+           border-radius: 8px; padding: 7px 11px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, textarea { max-width: 100%; color: inherit; border: 1px solid #415368;
+                    border-radius: 8px; background: #101822; padding: 8px; }
+  textarea { resize: vertical; }
+  :focus-visible { outline: 2px solid #a3f5ba; outline-offset: 2px; }
+  #status { min-height: 1.5em; }
+  #status.error { color: #ffa5aa; }
+  details.log { margin: 12px 0 22px; color: #aab7c6; }
+  details.log summary { cursor: pointer; }
+  #log { max-height: 190px; overflow: auto; padding: 10px; border: 1px solid #304054;
+         border-radius: 8px; background: #101822; font: 12px/1.55 ui-monospace, monospace;
+         white-space: pre-wrap; overflow-wrap: anywhere; }
+  progress { width: 100%; accent-color: #80e0a0; }
+  ul { margin: 0; padding-left: 20px; }
+  #files { list-style-type: none; padding: 0; }
+  #files li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+  #files li span { margin-right: auto; overflow-wrap: anywhere; }
+&lt;/style&gt;
+&lt;header&gt;
+  &lt;h1&gt;PetWatch Control &lt;small style=&quot;font-size:1rem&quot;&gt;0.2&lt;/small&gt;&lt;/h1&gt;
+  &lt;p&gt;On the watch, open Settings → Bluetooth → BLE Show. Keep that screen open while using these controls.&lt;/p&gt;
+  &lt;div class=&quot;row&quot;&gt;
+    &lt;button id=&quot;connect&quot;&gt;Connect watch&lt;/button&gt;
+    &lt;button id=&quot;disconnect&quot; disabled&gt;Disconnect&lt;/button&gt;
+    &lt;a href=&quot;ui-preview.html&quot; style=&quot;color:#a3f5ba&quot;&gt;UI preview&lt;/a&gt;
+  &lt;/div&gt;
+  &lt;p id=&quot;status&quot; role=&quot;status&quot;&gt;Disconnected&lt;/p&gt;
+  &lt;details class=&quot;log&quot;&gt;
+    &lt;summary&gt;Connection and operation log&lt;/summary&gt;
+    &lt;pre id=&quot;log&quot; role=&quot;log&quot; aria-live=&quot;polite&quot;&gt;&lt;/pre&gt;
+  &lt;/details&gt;
+&lt;/header&gt;
+&lt;fieldset id=&quot;controls&quot; disabled&gt;
+  &lt;section style=&quot;margin-bottom:16px&quot;&gt;
+    &lt;h2&gt;Command terminal&lt;/h2&gt;
+    &lt;form id=&quot;command-form&quot;&gt;
+      &lt;pre id=&quot;command-reply&quot; role=&quot;log&quot; aria-label=&quot;Command output&quot; style=&quot;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;min-height:85px;overflow:auto;margin:0&quot;&gt;Type help for commands. Press Enter to run.&lt;/pre&gt;
+      &lt;div class=&quot;row&quot;&gt;
+        &lt;span aria-hidden=&quot;true&quot;&gt;&amp;gt;&lt;/span&gt;
+        &lt;input id=&quot;command-text&quot; aria-label=&quot;Command&quot; placeholder=&quot;status&quot; required autocomplete=&quot;off&quot; spellcheck=&quot;false&quot; style=&quot;flex:1;font-family:monospace&quot;&gt;
+      &lt;/div&gt;
+    &lt;/form&gt;
+  &lt;/section&gt;
+  &lt;div class=&quot;grid&quot;&gt;
+    &lt;section&gt;
+      &lt;h2&gt;Upload files&lt;/h2&gt;
+      &lt;form id=&quot;file-form&quot;&gt;
+        &lt;label&gt;Choose a file &lt;input id=&quot;file&quot; type=&quot;file&quot; required&gt;&lt;/label&gt;
+        &lt;label&gt;Name on watch &lt;input id=&quot;file-name&quot; maxlength=&quot;13&quot; pattern=&quot;[A-Za-z0-9_.\-]{1,13}&quot; required&gt;&lt;/label&gt;
+        &lt;small id=&quot;file-limit&quot;&gt;&lt;/small&gt;
+        &lt;div class=&quot;row&quot;&gt;&lt;button&gt;Upload to watch&lt;/button&gt;&lt;button type=&quot;button&quot; id=&quot;refresh-files&quot;&gt;List watch files&lt;/button&gt;&lt;/div&gt;
+
+        &lt;progress id=&quot;progress&quot; value=&quot;0&quot; max=&quot;1&quot; hidden aria-label=&quot;File transfer progress&quot;&gt;&lt;/progress&gt;
+        &lt;ul id=&quot;files&quot;&gt;&lt;/ul&gt;
+      &lt;/form&gt;
+    &lt;/section&gt;
+    &lt;section id=&quot;alarm-panel&quot;&gt;
+      &lt;h2&gt;Alarms&lt;/h2&gt;
+      &lt;form id=&quot;alarm-form&quot;&gt;
+        &lt;div class=&quot;row&quot;&gt;
+          &lt;label&gt;Alarm time &lt;input type=&quot;time&quot; id=&quot;alarm-time&quot; value=&quot;07:00&quot; required&gt;&lt;/label&gt;
+          &lt;label class=&quot;check&quot;&gt;&lt;input type=&quot;checkbox&quot; id=&quot;alarm-enabled&quot; checked&gt; Enabled&lt;/label&gt;
+        &lt;/div&gt;
+        &lt;div class=&quot;days&quot; id=&quot;days&quot; role=&quot;group&quot; aria-label=&quot;Repeat days&quot;&gt;&lt;/div&gt;
+        &lt;ul id=&quot;alarms&quot; aria-label=&quot;Alarms on the watch&quot;&gt;&lt;/ul&gt;
+        &lt;div&gt;&lt;button&gt;Add alarm&lt;/button&gt;&lt;/div&gt;
+      &lt;/form&gt;
+    &lt;/section&gt;
+  &lt;/div&gt;
+&lt;/fieldset&gt;
+&lt;script&gt;
+  &quot;use strict&quot;;
+  const embedded = document.documentElement.hasAttribute(&quot;data-embedded&quot;);
+  document.documentElement.classList.toggle(&quot;embedded&quot;, embedded);
+  const serviceId = &quot;a2c01100-90b3-4a72-a6cf-814b74216088&quot;;
+  const controlId = &quot;a2c01101-90b3-4a72-a6cf-814b74216088&quot;;
+  const op = { info: 1, message: 2, time: 3, addAlarm: 4, alarms: 5, health: 6,
+               files: 16, begin: 17, chunk: 18, finish: 19, read: 20, delete: 21 };
+  const $ = id =&gt; document.getElementById(id);
+  const encode = new TextEncoder();
+  const decode = new TextDecoder();
+  const days = [&quot;Mon&quot;, &quot;Tue&quot;, &quot;Wed&quot;, &quot;Thu&quot;, &quot;Fri&quot;, &quot;Sat&quot;, &quot;Sun&quot;];
+  const delay = ms =&gt; new Promise(resolve =&gt; setTimeout(resolve, ms));
+  const pad = value =&gt; String(value).padStart(2, &quot;0&quot;);
+  const u32 = value =&gt; [value &amp; 255, value &gt;&gt;&gt; 8 &amp; 255, value &gt;&gt;&gt; 16 &amp; 255, value &gt;&gt;&gt; 24];
+  const read32 = data =&gt; new DataView(data.buffer, data.byteOffset, data.byteLength).getUint32(0, true);
+  let device, characteristic, sequence = 0, busy = false, slotCount = 0, maxFile = 0;
+  let files = [];
+  function log(message, error = false) {
+    const stamp = new Date().toLocaleTimeString();
+    $(&quot;log&quot;).textContent += &quot;[&quot; + stamp + &quot;] &quot; + (error ? &quot;ERROR &quot; : &quot;&quot;) + message + &quot;\n&quot;;
+    $(&quot;log&quot;).scrollTop = $(&quot;log&quot;).scrollHeight;
+  }
+
+  for (const day of days) {
+    const label = document.createElement(&quot;label&quot;);
+    const input = document.createElement(&quot;input&quot;);
+    input.type = &quot;checkbox&quot;;
+    label.append(input, day);
+    $(&quot;days&quot;).append(label);
+  }
+
+  function status(message, error = false) {
+    $(&quot;status&quot;).textContent = message;
+    $(&quot;status&quot;).classList.toggle(&quot;error&quot;, error);
+  }
+
+  function updateControls() {
+    $(&quot;controls&quot;).disabled = busy || !characteristic ||
+      (embedded &amp;&amp; window.parent.watchFlasherBusy?.());
+    $(&quot;connect&quot;).disabled = busy || Boolean(characteristic);
+    $(&quot;disconnect&quot;).disabled = !device?.gatt.connected;
+  }
+
+  async function run(action) {
+    if (busy || (embedded &amp;&amp; window.parent.watchFlasherBusy?.())) return;
+    busy = true;
+    updateControls();
+    try {
+      await action();
+    } catch (error) {
+      log(error?.stack || error?.message || String(error), true);
+      status(error.message || String(error), true);
+    } finally {
+      busy = false;
+      updateControls();
+    }
+  }
+
+  if (embedded) {
+    status(&quot;Connect using the button at the top of the flasher.&quot;);
+    window.watchToolsBusy = () =&gt; busy;
+    window.updateWatchTools = updateControls;
+    window.attachWatchTools = selected =&gt; run(async () =&gt; {
+      device = selected;
+      selected.addEventListener(&quot;gattserverdisconnected&quot;, () =&gt; {
+        characteristic = undefined;
+        updateControls();
+        status(&quot;Connect using the button at the top of the flasher.&quot;);
+      }, { once: true });
+      const service = await selected.gatt.getPrimaryService(serviceId);
+      characteristic = await service.getCharacteristic(controlId);
+      try {
+        const info = await command(op.info);
+        if (info.length !== 6 || info[0] !== 1) throw new Error(&quot;Unsupported watch protocol.&quot;);
+        slotCount = info[1];
+        maxFile = read32(info.slice(2));
+        files = [];
+        $(&quot;files&quot;).replaceChildren();
+        $(&quot;file-limit&quot;).textContent = slotCount + &quot; slots, up to &quot; + maxFile.toLocaleString() + &quot; bytes each.&quot;;
+        status(&quot;Connected. You can send commands and upload files.&quot;);
+      } catch (error) {
+        characteristic = undefined;
+        throw error;
+      }
+    });
+  }
+
+  async function command(operation, data = []) {
+    const link = characteristic;
+    if (!link) throw new Error(&quot;Connect the watch first.&quot;);
+    if (data.length &gt; 18) throw new Error(&quot;Bluetooth request is too large.&quot;);
+    const token = sequence = (sequence + 1) &amp; 255;
+    log(&quot;GATT write start &#183; op &quot; + operation + &quot; &#183; &quot; + (data.length + 2) + &quot; bytes&quot;);
+    try {
+      await link.writeValueWithResponse(Uint8Array.of(token, operation, ...data));
+    } catch (error) {
+      log(&quot;GATT write failed &#183; &quot; + error.name + &quot;: &quot; + error.message, true);
+      throw new Error(&quot;GATT write failed (&quot; + error.name + &quot;): &quot; + error.message);
+    }
+    for (let attempt = 0; attempt &lt; 100; attempt++) {
+      if (characteristic !== link) throw new Error(&quot;Watch disconnected.&quot;);
+      let result;
+      try {
+        result = await link.readValue();
+      } catch (error) {
+        log(&quot;GATT read failed &#183; &quot; + error.name + &quot;: &quot; + error.message, true);
+        throw new Error(&quot;GATT response read failed (&quot; + error.name + &quot;): &quot; + error.message);
+      }
+      if (result.byteLength &gt;= 2 &amp;&amp; result.getUint8(0) === token) {
+        const code = result.getUint8(1);
+        if (code === 28) throw new Error(&quot;The watch has room for four alarms.&quot;);
+        if (code === 17) throw new Error(&quot;This file slot is already occupied.&quot;);
+        if (code) {
+          log(&quot;Watch returned protocol error &quot; + code + &quot; for op &quot; + operation, true);
+          throw new Error(&quot;The watch rejected the operation (error &quot; + code + &quot;).&quot;);
+        }
+        log(&quot;GATT op &quot; + operation + &quot; acknowledged &#183; &quot; + (result.byteLength - 2) + &quot; response bytes&quot;);
+        return new Uint8Array(result.buffer, result.byteOffset + 2, result.byteLength - 2);
+      }
+      await delay(30);
+    }
+    throw new Error(&quot;The watch did not acknowledge the request.&quot;);
+  }
+
+  async function loadAlarms() {
+    const data = await command(op.alarms);
+    $(&quot;alarms&quot;).replaceChildren();
+    for (let index = 0; index &lt; data[0]; index++) {
+      const [hour, minute, mask, enabled] = data.slice(1 + index * 4, 5 + index * 4);
+      const row = document.createElement(&quot;li&quot;);
+      const repeats = days.filter((day, bit) =&gt; mask &amp; (1 &lt;&lt; bit));
+      row.textContent = pad(hour) + &quot;:&quot; + pad(minute) + &quot; &#183; &quot; + (enabled ? &quot;On&quot; : &quot;Off&quot;) +
+        (repeats.length ? &quot; &#183; &quot; + repeats.join(&quot;, &quot;) : &quot;&quot;);
+      $(&quot;alarms&quot;).append(row);
+    }
+  }
+
+  async function loadFiles() {
+    const list = [];
+    for (let slot = 0; slot &lt; slotCount; slot++) {
+      const data = await command(op.files, [slot]);
+      list.push(data.length ? { slot, size: read32(data), name: decode.decode(data.slice(5, 5 + data[4])) } : null);
+    }
+    files = list;
+    $(&quot;files&quot;).replaceChildren();
+    for (const file of files.filter(Boolean)) {
+      const row = document.createElement(&quot;li&quot;);
+      const description = document.createElement(&quot;span&quot;);
+      description.textContent = file.name + &quot; &#183; &quot; + file.size.toLocaleString() + &quot; bytes&quot;;
+      row.append(description, fileButton(&quot;Download&quot;, () =&gt; download(file)),
+        fileButton(&quot;Delete&quot;, async () =&gt; {
+          if (!confirm(&quot;Delete &quot; + file.name + &quot; from the watch?&quot;)) return;
+          await command(op.delete, [file.slot]);
+          await loadFiles();
+          status(&quot;File deleted.&quot;);
+        }));
+      $(&quot;files&quot;).append(row);
+    }
+  }
+
+  function fileButton(label, action) {
+    const button = document.createElement(&quot;button&quot;);
+    button.type = &quot;button&quot;;
+    button.textContent = label;
+    button.onclick = () =&gt; run(action);
+    return button;
+  }
+
+  function showProgress(value, max) {
+    const progress = $(&quot;progress&quot;);
+    progress.hidden = false;
+    progress.max = Math.max(1, max);
+    progress.value = max ? value : 1;
+  }
+
+  async function download(file) {
+    status(&quot;Downloading &quot; + file.name + &quot;…&quot;);
+    showProgress(0, file.size);
+    try {
+      const bytes = new Uint8Array(file.size);
+      for (let offset = 0; offset &lt; bytes.length;) {
+        const chunk = await command(op.read, [file.slot, ...u32(offset)]);
+        if (!chunk.length || chunk.length &gt; bytes.length - offset) {
+          throw new Error(&quot;Unexpected file data from the watch.&quot;);
+        }
+        bytes.set(chunk, offset);
+        offset += chunk.length;
+        showProgress(offset, bytes.length);
+      }
+      const url = URL.createObjectURL(new Blob([bytes]));
+      const link = document.createElement(&quot;a&quot;);
+      link.href = url;
+      link.download = file.name;
+      link.click();
+      setTimeout(() =&gt; URL.revokeObjectURL(url), 1000);
+      status(&quot;Download complete.&quot;);
+    } finally {
+      $(&quot;progress&quot;).hidden = true;
+    }
+  }
+
+  $(&quot;connect&quot;).onclick = () =&gt; run(async () =&gt; {
+    if (embedded &amp;&amp; window.parent.canConnectWatch?.() === false) {
+      throw new Error(&quot;Disconnect the firmware flasher before connecting here.&quot;);
+    }
+    if (!navigator.bluetooth) throw new Error(&quot;Open the page in a browser with Web Bluetooth, on localhost or HTTPS.&quot;);
+    status(&quot;Choose PetWatch in the Bluetooth picker.&quot;);
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: &quot;PetWatch&quot; }], optionalServices: [serviceId]
+    });
+    const selected = device;
+    selected.addEventListener(&quot;gattserverdisconnected&quot;, () =&gt; {
+      if (selected !== device) return;
+      characteristic = undefined;
+      updateControls();
+      status(&quot;Disconnected.&quot;);
+    });
+    try {
+      for (let attempt = 1; attempt &lt;= 2; attempt++) {
+        try {
+          log(&quot;Bluetooth connection attempt &quot; + attempt);
+          const server = await selected.gatt.connect();
+          const service = await server.getPrimaryService(serviceId);
+          characteristic = await service.getCharacteristic(controlId);
+          break;
+        } catch (error) {
+          if (attempt === 2 || error.name !== &quot;NetworkError&quot;) throw error;
+          log(&quot;Connection interrupted. Retrying &#183; &quot; + error.message);
+          if (selected.gatt.connected) selected.gatt.disconnect();
+          await delay(1500);
+        }
+      }
+      const info = await command(op.info);
+      if (info.length !== 6 || info[0] !== 1) throw new Error(&quot;Unsupported watch protocol.&quot;);
+      slotCount = info[1];
+      maxFile = read32(info.slice(2));
+      $(&quot;file-limit&quot;).textContent = slotCount + &quot; slots, up to &quot; + maxFile.toLocaleString() +
+        &quot; bytes each. Use up to 13 letters, numbers, dots, dashes, or underscores in each name.&quot;;
+      if (!embedded) await loadAlarms();
+      files = [];
+      $(&quot;files&quot;).replaceChildren();
+      status(&quot;Connected to &quot; + selected.name + &quot;. Select List watch files to browse storage.&quot;);
+    } catch (error) {
+      characteristic = undefined;
+      selected.gatt.disconnect();
+      log(&quot;Connection setup failed &#183; &quot; + error.name + &quot;: &quot; + error.message, true);
+      throw error;
+    }
+  });
+  $(&quot;disconnect&quot;).onclick = () =&gt; device?.gatt.disconnect();
+  $(&quot;refresh-files&quot;).onclick = () =&gt; run(async () =&gt; {
+    await loadFiles();
+    status(&quot;Watch file list loaded.&quot;);
+  });
+
+  function submit(id, action) {
+    $(id).onsubmit = event =&gt; {
+      event.preventDefault();
+      run(action);
+    };
+  }
+
+  async function sendMessage(message) {
+    const bytes = encode.encode(message.trim());
+    if (!bytes.length || bytes.length &gt; 96) throw new Error(&quot;Enter a message of 1–96 UTF-8 bytes.&quot;);
+    for (let offset = 0; offset &lt; bytes.length; offset += 17) {
+      const flags = (offset === 0 ? 1 : 0) | (offset + 17 &gt;= bytes.length ? 2 : 0);
+      await command(op.message, [flags, ...bytes.slice(offset, offset + 17)]);
+    }
+    status(&quot;Message delivered. Open Messages on the watch to read it.&quot;);
+  }
+  async function sendTime(argument) {
+    let year, month, day, hour, minute, second;
+    if (argument.toLowerCase() === &quot;now&quot;) {
+      const now = new Date();
+      [year, month, day, hour, minute, second] = [
+        now.getFullYear(), now.getMonth() + 1, now.getDate(),
+        now.getHours(), now.getMinutes(), now.getSeconds()
+      ];
+    } else {
+      const match = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(argument);
+      if (!match) throw new Error(&quot;Use time now or time YYYY-MM-DD HH:MM[:SS].&quot;);
+      [year, month, day, hour, minute, second] = match.slice(1).map(value =&gt; Number(value ?? 0));
+      const date = new Date(Date.UTC(year, month - 1, day));
+      if (year &lt; 2000 || year &gt; 2099 || date.getUTCMonth() + 1 !== month ||
+          date.getUTCDate() !== day || hour &gt; 23 || minute &gt; 59 || second &gt; 59) {
+        throw new Error(&quot;Enter a valid date from 2000 to 2099 and a 24-hour time.&quot;);
+      }
+    }
+    await command(op.time, [year &amp; 255, year &gt;&gt;&gt; 8, month, day, hour, minute, second]);
+  }
+
+  $(&quot;command-form&quot;).onsubmit = async event =&gt; {
+    event.preventDefault();
+    const field = $(&quot;command-text&quot;);
+    const input = field.value.trim();
+    if (!input || busy || !characteristic) return;
+    field.value = &quot;&quot;;
+    await run(() =&gt; executeTerminalCommand(input));
+    if (!field.matches(&quot;:disabled&quot;)) field.focus();
+  };
+
+  async function executeTerminalCommand(input) {
+    const [, verb = &quot;&quot;, arg = &quot;&quot;] = /^(\S+)(?:\s+([\s\S]*))?$/.exec(input) || [];
+    const output = $(&quot;command-reply&quot;);
+    const reply = document.createElement(&quot;span&quot;);
+    output.append(&quot;\n\n&quot;, reply);
+    reply.textContent = &quot;&gt; &quot; + input + &quot;\n&quot;;
+    try {
+      switch (verb.toLowerCase()) {
+        case &quot;help&quot;:
+          reply.textContent += &quot;status | steps | hr | spo2 | sleep | files | time now | time YYYY-MM-DD HH:MM[:SS] | message TEXT\nUse the file picker below to upload.&quot;;
+          break;
+        case &quot;status&quot;:
+        case &quot;steps&quot;: {
+          const data = await command(op.health);
+          if (data.length !== 4) throw new Error(&quot;Unexpected health reply.&quot;);
+          reply.textContent += &quot;Steps since boot: &quot; + read32(data);
+          if (verb.toLowerCase() === &quot;status&quot;) {
+            reply.textContent += &quot;\nHeart rate: unavailable\nSpO₂: unavailable\nSleep: unavailable&quot;;
+          }
+          break;
+        }
+        case &quot;hr&quot;:
+        case &quot;spo2&quot;:
+        case &quot;sleep&quot;:
+          reply.textContent += &quot;No measurement available in this firmware.&quot;;
+          break;
+        case &quot;files&quot;:
+          await loadFiles();
+          reply.textContent += files.filter(Boolean).map(file =&gt; file.name + &quot; (&quot; + file.size + &quot; bytes)&quot;).join(&quot;\n&quot;) || &quot;No files.&quot;;
+          break;
+        case &quot;time&quot;:
+          await sendTime(arg);
+          reply.textContent += &quot;Watch time updated.&quot;;
+          break;
+        case &quot;message&quot;:
+          await sendMessage(arg);
+          reply.textContent += &quot;Message delivered.&quot;;
+          break;
+        default:
+          throw new Error(&quot;Unknown command. Enter help.&quot;);
+      }
+    } catch (error) {
+      reply.textContent += &quot;Error: &quot; + error.message;
+      throw error;
+    } finally {
+      output.scrollTop = output.scrollHeight;
+    }
+  }
+
+
+  submit(&quot;alarm-form&quot;, async () =&gt; {
+    const [hour, minute] = $(&quot;alarm-time&quot;).value.split(&quot;:&quot;).map(Number);
+    const mask = [...$(&quot;days&quot;).querySelectorAll(&quot;input&quot;)].reduce(
+      (value, input, index) =&gt; input.checked ? value | (1 &lt;&lt; index) : value, 0);
+    await command(op.addAlarm, [hour, minute, mask, Number($(&quot;alarm-enabled&quot;).checked)]);
+    await loadAlarms();
+    status(&quot;Alarm added to the watch.&quot;);
+  });
+
+  $(&quot;file&quot;).onchange = () =&gt; {
+    const name = $(&quot;file&quot;).files[0]?.name || &quot;&quot;;
+    $(&quot;file-name&quot;).value = name.replace(/[^A-Za-z0-9_.-]/g, &quot;_&quot;).slice(0, 13);
+  };
+  submit(&quot;file-form&quot;, async () =&gt; {
+    const file = $(&quot;file&quot;).files[0];
+    const name = $(&quot;file-name&quot;).value;
+    if (files.length !== slotCount) await loadFiles();
+    const slot = files.findIndex(item =&gt; item === null);
+    if (!file || file.size &gt; maxFile) throw new Error(&quot;Choose a file within the slot size limit.&quot;);
+    if (files.some(item =&gt; item?.name === name)) throw new Error(&quot;That name is already in use.&quot;);
+    if (slot &lt; 0) throw new Error(&quot;All file slots are occupied.&quot;);
+    status(&quot;Uploading &quot; + name + &quot;…&quot;);
+    showProgress(0, file.size);
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      await command(op.begin, [slot, ...u32(bytes.length), ...encode.encode(name)]);
+      for (let offset = 0; offset &lt; bytes.length; offset += 13) {
+        await command(op.chunk, [slot, ...u32(offset), ...bytes.subarray(offset, offset + 13)]);
+        showProgress(Math.min(offset + 13, bytes.length), bytes.length);
+      }
+      await command(op.finish, [slot]);
+      await loadFiles();
+      status(&quot;File saved to watch flash.&quot;);
+    } finally {
+      $(&quot;progress&quot;).hidden = true;
+    }
+  });
+&lt;/script&gt;
+&lt;/html&gt;
+" allow="bluetooth" style="width:100%;display:block;border:0;height:650px"></iframe></section><section class="panel full"><div class="split"><h2>Activity log</h2><div class="row"><button id="copy">Copy log</button><button id="clear">Clear</button></div></div><pre id="log" aria-live="off"></pre></section></div><p>Local-only. No firmware is sent to a server. Requires Chrome or Edge with Web Bluetooth on HTTPS or localhost. <a href="https://docs.zephyrproject.org/latest/services/device_mgmt/smp_transport.html" target="_blank" rel="noopener">Protocol reference</a>. V:1.06</p></main>
 <main id="telink-main" hidden><header><div><div class="muted">TELINK · LEGACY OTA · BLE</div><h1>Telink Flash</h1><p>Native Telink SDK firmware updates, including compatible B91 devices.</p></div><span class="tag" id="tl-conn">Disconnected</span></header><div class="grid"><section class="panel"><h2>01 / Device</h2><p id="tl-device">No device connected</p><div class="row"><button class="primary" id="tl-connect">Connect Bluetooth</button><button id="tl-reconnect">Reconnect</button><button id="tl-disconnect">Disconnect</button></div><label class="check"><input type="checkbox" id="tl-all" checked> Show all devices (OTA may not be advertised)</label><details><summary>Transport settings</summary><label>OTA service UUID<input style="width:100%" id="tl-service" value="00010203-0405-0607-0809-0a0b0c0d1912"></label><label>OTA characteristic UUID<input style="width:100%" id="tl-char" value="00010203-0405-0607-0809-0a0b0c0d2b12"></label><label>Delay after each eight blocks<select id="tl-pace"><option value="0" selected>0 ms (default)</option><option value="5">5 ms</option><option value="20">20 ms</option></select></label><p>Legacy protocol, 16-byte data blocks. Pair through your browser or operating system if authentication is required.</p></details></section><section class="panel"><h2>02 / Compatibility</h2><p>Native Telink SDK OTA only. For Zephyr/MCUboot use the MCUmgr tab instead. This mode checks the standard Telink image marker and declared size, not board identity or firmware authenticity.</p><p class="warn">Native OTA may reboot automatically and does not provide MCUboot test/confirm rollback. Use a known-good binary and keep a recovery method available.</p></section><section class="panel full"><h2>03 / Firmware upload</h2><div class="drop"><strong>Choose a native Telink firmware .bin</strong><br><input type="file" id="tl-file" accept=".bin,application/octet-stream"><div class="muted" id="tl-info">No file selected.</div></div><label class="check"><input type="checkbox" id="tl-verified"> I verified this binary is built for the exact device and native Telink OTA layout.</label><div class="split"><div class="row"><button class="primary" id="tl-flash">Flash firmware</button><button id="tl-stop">Stop upload</button></div><span id="tl-pct">0%</span></div><progress id="tl-progress" max="100" value="0"></progress><p id="tl-transfer">Ready</p><p id="tl-status" role="status" aria-live="polite">Select a device and firmware.</p></section><section class="panel full"><div class="split"><h2>Activity log</h2><div class="row"><button id="tl-copy">Copy log</button><button id="tl-clear">Clear</button></div></div><pre id="tl-log"></pre></section></div><p>Local-only · <a href="https://doc.telink-semi.cn/doc/en/software/res/sdk/ble/b91_ble_single_connection_en/b91_ble_single_connection_en/" target="_blank" rel="noopener">Telink B91 protocol reference</a></p></main>
 
 <script>
