@@ -108,8 +108,8 @@
   document.documentElement.classList.toggle(&quot;embedded&quot;, embedded);
   const serviceId = &quot;a2c01100-90b3-4a72-a6cf-814b74216088&quot;;
   const controlId = &quot;a2c01101-90b3-4a72-a6cf-814b74216088&quot;;
-  const op = { info: 1, message: 2, time: 3, addAlarm: 4, alarms: 5, health: 6,
-               files: 16, begin: 17, chunk: 18, finish: 19, read: 20, delete: 21 };
+  const op = { info: 1, message: 2, time: 3, addAlarm: 4, alarms: 5, health: 6, sleep: 7,
+               files: 16, begin: 17, chunk: 18, finish: 19, read: 20, delete: 21, fileLimit: 22 };
   const $ = id =&gt; document.getElementById(id);
   const encode = new TextEncoder();
   const decode = new TextDecoder();
@@ -193,9 +193,13 @@
   async function command(operation, data = []) {
     const link = characteristic;
     if (!link) throw new Error(&quot;Connect the watch first.&quot;);
-    if (data.length &gt; 18) throw new Error(&quot;Bluetooth request is too large.&quot;);
+    if (data.length &gt; (operation === op.chunk ? 478 : 18)) {
+      throw new Error(&quot;Bluetooth request is too large.&quot;);
+    }
     const token = sequence = (sequence + 1) &amp; 255;
-    log(&quot;GATT write start &#183; op &quot; + operation + &quot; &#183; &quot; + (data.length + 2) + &quot; bytes&quot;);
+    if (operation !== op.chunk) {
+      log(&quot;GATT write start &#183; op &quot; + operation + &quot; &#183; &quot; + (data.length + 2) + &quot; bytes&quot;);
+    }
     try {
       await link.writeValueWithResponse(Uint8Array.of(token, operation, ...data));
     } catch (error) {
@@ -219,7 +223,9 @@
           log(&quot;Watch returned protocol error &quot; + code + &quot; for op &quot; + operation, true);
           throw new Error(&quot;The watch rejected the operation (error &quot; + code + &quot;).&quot;);
         }
-        log(&quot;GATT op &quot; + operation + &quot; acknowledged &#183; &quot; + (result.byteLength - 2) + &quot; response bytes&quot;);
+        if (operation !== op.chunk) {
+          log(&quot;GATT op &quot; + operation + &quot; acknowledged &#183; &quot; + (result.byteLength - 2) + &quot; response bytes&quot;);
+        }
         return new Uint8Array(result.buffer, result.byteOffset + 2, result.byteLength - 2);
       }
       await delay(30);
@@ -252,8 +258,8 @@
       const row = document.createElement(&quot;li&quot;);
       const description = document.createElement(&quot;span&quot;);
       description.textContent = file.name + &quot; &#183; &quot; + file.size.toLocaleString() + &quot; bytes&quot;;
-      row.append(description, fileButton(&quot;Download&quot;, () =&gt; download(file)),
-        fileButton(&quot;Delete&quot;, async () =&gt; {
+      row.append(description, fileButton(file.slot === 4 ? &quot;Download CSV&quot; : &quot;Download&quot;, () =&gt; download(file)));
+      if (file.slot !== 4) row.append(fileButton(&quot;Delete&quot;, async () =&gt; {
           if (!confirm(&quot;Delete &quot; + file.name + &quot; from the watch?&quot;)) return;
           await command(op.delete, [file.slot]);
           await loadFiles();
@@ -292,16 +298,33 @@
         offset += chunk.length;
         showProgress(offset, bytes.length);
       }
-      const url = URL.createObjectURL(new Blob([bytes]));
+      const health = file.slot === 4;
+      const contents = health ? healthCsv(bytes) : bytes;
+      const url = URL.createObjectURL(new Blob([contents], { type: health ? &quot;text/csv&quot; : &quot;application/octet-stream&quot; }));
       const link = document.createElement(&quot;a&quot;);
       link.href = url;
-      link.download = file.name;
+      link.download = health ? &quot;health.csv&quot; : file.name;
       link.click();
       setTimeout(() =&gt; URL.revokeObjectURL(url), 1000);
       status(&quot;Download complete.&quot;);
     } finally {
       $(&quot;progress&quot;).hidden = true;
     }
+  }
+
+  function healthCsv(bytes) {
+    const rows = [&quot;local_time,steps,heart_rate_bpm,spo2_percent,sleep_recording&quot;];
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    for (let offset = 0; offset + 16 &lt;= bytes.length; offset += 16) {
+      if (bytes[offset + 15] !== 0x5a) continue;
+      const seconds = view.getUint32(offset + 4, true);
+      const date = [view.getUint16(offset, true), pad(bytes[offset + 2]), pad(bytes[offset + 3])].join(&quot;-&quot;);
+      const time = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60].map(pad).join(&quot;:&quot;);
+      const reading = index =&gt; bytes[offset + index] === 255 ? &quot;&quot; : bytes[offset + index];
+      rows.push([date + &quot;T&quot; + time, view.getUint32(offset + 8, true),
+                 reading(13), reading(14), bytes[offset + 12]].join(&quot;,&quot;));
+    }
+    return rows.join(&quot;\r\n&quot;) + &quot;\r\n&quot;;
   }
 
   $(&quot;connect&quot;).onclick = () =&gt; run(async () =&gt; {
@@ -414,7 +437,7 @@
     try {
       switch (verb.toLowerCase()) {
         case &quot;help&quot;:
-          reply.textContent += &quot;status | steps | hr | spo2 | sleep | files | time now | time YYYY-MM-DD HH:MM[:SS] | message TEXT\nUse the file picker below to upload.&quot;;
+          reply.textContent += &quot;status | steps | hr | spo2 | sleep [start|stop] | files | time now | time YYYY-MM-DD HH:MM[:SS] | message TEXT\nUse the file picker below to upload.&quot;;
           break;
         case &quot;status&quot;:
         case &quot;steps&quot;: {
@@ -428,9 +451,16 @@
         }
         case &quot;hr&quot;:
         case &quot;spo2&quot;:
-        case &quot;sleep&quot;:
           reply.textContent += &quot;No measurement available in this firmware.&quot;;
           break;
+        case &quot;sleep&quot;: {
+          const mode = { start: 1, stop: 0, &quot;&quot;: 2 }[arg.toLowerCase()];
+          if (!Number.isInteger(mode)) throw new Error(&quot;Use sleep, sleep start, or sleep stop.&quot;);
+          const result = await command(op.sleep, [mode]);
+          if (result.length !== 1) throw new Error(&quot;Unexpected sleep reply.&quot;);
+          reply.textContent += result[0] ? &quot;Sleep recording is on.&quot; : &quot;Sleep recording is off.&quot;;
+          break;
+        }
         case &quot;files&quot;:
           await loadFiles();
           reply.textContent += files.filter(Boolean).map(file =&gt; file.name + &quot; (&quot; + file.size + &quot; bytes)&quot;).join(&quot;\n&quot;) || &quot;No files.&quot;;
@@ -480,10 +510,19 @@
     showProgress(0, file.size);
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
+      let chunkSize = 13;
+      try {
+        const limit = await command(op.fileLimit);
+        if (limit.length === 2) chunkSize = Math.max(13, Math.min(473, limit[0] + 256 * limit[1]));
+      } catch (error) {
+        if (!device?.gatt.connected) throw error;
+        log(&quot;Using the legacy file transfer size.&quot;);
+      }
+      log(&quot;Uploading &quot; + bytes.length + &quot; bytes in chunks of up to &quot; + chunkSize + &quot; bytes.&quot;);
       await command(op.begin, [slot, ...u32(bytes.length), ...encode.encode(name)]);
-      for (let offset = 0; offset &lt; bytes.length; offset += 13) {
-        await command(op.chunk, [slot, ...u32(offset), ...bytes.subarray(offset, offset + 13)]);
-        showProgress(Math.min(offset + 13, bytes.length), bytes.length);
+      for (let offset = 0; offset &lt; bytes.length; offset += chunkSize) {
+        await command(op.chunk, [slot, ...u32(offset), ...bytes.subarray(offset, offset + chunkSize)]);
+        showProgress(Math.min(offset + chunkSize, bytes.length), bytes.length);
       }
       await command(op.finish, [slot]);
       await loadFiles();
